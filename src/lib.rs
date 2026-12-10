@@ -1,7 +1,5 @@
-use jagua_rs::io::ext_repr::{ExtItem as BaseItem, ExtSPolygon, ExtShape};
 use jagua_rs::io::import::Importer;
 use jagua_rs::probs::spp::entities::{SPInstance, SPSolution};
-use jagua_rs::probs::spp::io::ext_repr::{ExtItem, ExtSPInstance};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rand::SeedableRng;
@@ -10,14 +8,20 @@ use serde::Serialize;
 use sparrow::EPOCH;
 use sparrow::config::{DEFAULT_SPARROW_CONFIG, ShrinkDecayStrategy};
 use sparrow::consts::{DEFAULT_FAIL_DECAY_RATIO_CMPR, DEFAULT_MAX_CONSEQ_FAILS_EXPL};
-use sparrow::optimizer::optimize;
+use sparrow::optimizer::optimize_constrained;
 use sparrow::util::listener::{DummySolListener, ReportType, SolutionListener};
 use std::collections::{HashSet, VecDeque};
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod constraints;
 mod terminator;
+
+use constraints::{InternalItem, validate_item};
+
+/// Optional solver features of this build, beyond upstream spyrrow.
+const FEATURES: [&str; 2] = ["fixed_placements", "selvedge"];
 
 #[pyclass(name = "Item", get_all, set_all)]
 #[derive(Clone, Serialize)]
@@ -36,46 +40,67 @@ mod terminator;
 ///       An empty Sequence is equivalent to [0.].
 ///       A None value means that the item is free to rotate
 ///       The algorithmn is only very weakly sensible to the length of the Sequence given.
+///     fixed_placements (Sequence[tuple[float, tuple[float, float]]]|None, keyword-only):
+///       Copies of this Item that are pre-placed and never moved, as (rotation in degrees,
+///       (x, y) translation), in the same convention as PlacedItem. At most `demand` copies.
+///       Fixed copies are trusted: they may touch the strip or each other, so the caller is
+///       responsible for them not overlapping. The strip is always long enough to contain them.
+///     selvedge (tuple[int, str]|None, keyword-only): (edge, side) keeps edge `edge` of the shape
+///       (from point `edge` to point `edge + 1`) on a strip edge for every copy that is not
+///       fixed. `side` is "bottom" (y = 0), "top" (y = strip_height) or "either". The edge must
+///       lie on the shape's convex hull and be made horizontal by an allowed orientation. With a
+///       `min_items_separation`, the edge keeps that distance from the strip edge.
+///
+/// Raises:
+///     ValueError: If the fixed placements or the selvedge are invalid.
 ///
 struct ItemPy {
     id: String,
     demand: NonZeroU64,
     allowed_orientations: Option<Vec<f32>>,
     shape: Vec<(f32, f32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fixed_placements: Option<Vec<(f32, (f32, f32))>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selvedge: Option<(usize, String)>,
 }
 
 #[pymethods]
 impl ItemPy {
     #[new]
+    #[pyo3(signature = (id, shape, demand, allowed_orientations=None, *, fixed_placements=None, selvedge=None))]
     fn new(
         id: String,
         shape: Vec<(f32, f32)>,
         demand: NonZeroU64,
         allowed_orientations: Option<Vec<f32>>,
-    ) -> Self {
-        ItemPy {
+        fixed_placements: Option<Vec<(f32, (f32, f32))>>,
+        selvedge: Option<(usize, String)>,
+    ) -> PyResult<Self> {
+        let item = ItemPy {
             id,
             demand,
             allowed_orientations,
             shape,
-        }
+            fixed_placements,
+            selvedge,
+        };
+        validate_item(&item).map_err(PyValueError::new_err)?;
+        Ok(item)
     }
 
     fn __repr__(&self) -> String {
-        if self.allowed_orientations.is_some() {
-            format!(
-                "Item(id={},shape={:?}, demand={}, allowed_orientations={:?})",
-                self.id,
-                self.shape,
-                self.demand,
-                self.allowed_orientations.clone().unwrap()
-            )
-        } else {
-            format!(
-                "Item(id={},shape={:?}, demand={})",
-                self.id, self.shape, self.demand,
-            )
+        let mut repr = format!("Item(id={},shape={:?}, demand={}", self.id, self.shape, self.demand);
+        if let Some(orientations) = &self.allowed_orientations {
+            repr += &format!(", allowed_orientations={orientations:?}");
         }
+        if let Some(fixed) = &self.fixed_placements {
+            repr += &format!(", fixed_placements={fixed:?}");
+        }
+        if let Some(selvedge) = &self.selvedge {
+            repr += &format!(", selvedge={selvedge:?}");
+        }
+        repr + ")"
     }
 
     fn __deepcopy__(&self, _memo: Py<PyAny>) -> Self {
@@ -101,12 +126,14 @@ impl ItemPy {
 ///     rotation (float): The rotation angle in degrees, assuming that the original Item was defined with 0° as its rotation angle.
 ///       Use the origin (0.0,0.0) as the rotation point.
 ///     translation (tuple[float,float]): the translation vector in the X-Y axis. To apply after the rotation
-///       
+///     fixed_index (int|None): For a fixed copy, its index in the Item's `fixed_placements`
+///       (rotation and translation are then exactly the given ones); None for other copies.
 ///
 struct PlacedItemPy {
     pub id: String,
     pub translation: (f32, f32),
     pub rotation: f32,
+    pub fixed_index: Option<usize>,
 }
 
 #[pymethods]
@@ -240,32 +267,54 @@ impl ProgressQueuePy {
 // Implements SolutionListener to push progress reports onto a shared queue.
 struct ProgressListener {
     queue: Arc<Mutex<VecDeque<ProgressReport>>>,
-    item_ids: Vec<String>,
+    items: Arc<Vec<ItemPy>>,
+    mapping: Arc<Vec<InternalItem>>,
 }
 
 impl SolutionListener for ProgressListener {
     fn report(&mut self, report: ReportType, solution: &SPSolution, instance: &SPInstance) {
         // Export is acceptable because reports are infrequent (only on improving solutions).
-        let exported = jagua_rs::probs::spp::io::export(instance, solution, *EPOCH);
-        let placed_items: Vec<PlacedItemPy> = exported
-            .layout
-            .placed_items
-            .into_iter()
-            .map(|jpi| PlacedItemPy {
-                id: self.item_ids[jpi.item_id as usize].clone(),
-                rotation: jpi.transformation.rotation,
-                translation: jpi.transformation.translation,
-            })
-            .collect();
+        let solution = export_solution(instance, solution, &self.items, &self.mapping);
         let mut queue = self.queue.lock().unwrap();
         queue.push_back(ProgressReport {
             report_type: ReportTypePy::from(report),
-            solution: StripPackingSolutionPy {
-                width: exported.strip_width,
-                density: exported.density,
-                placed_items,
-            },
+            solution,
         });
+    }
+}
+
+/// Exports a solution with the user's item ids; fixed copies report exactly their input values.
+fn export_solution(
+    instance: &SPInstance,
+    solution: &SPSolution,
+    items: &[ItemPy],
+    mapping: &[InternalItem],
+) -> StripPackingSolutionPy {
+    let exported = jagua_rs::probs::spp::io::export(instance, solution, *EPOCH);
+    let placed_items = exported
+        .layout
+        .placed_items
+        .into_iter()
+        .map(|jpi| {
+            let internal = &mapping[jpi.item_id as usize];
+            let item = &items[internal.user];
+            let (rotation, translation) = match internal.fixed {
+                Some(index) => item.fixed_placements.as_ref().expect("fixed copy")[index],
+                // This is in degrees already now
+                None => (jpi.transformation.rotation, jpi.transformation.translation),
+            };
+            PlacedItemPy {
+                id: item.id.clone(),
+                rotation,
+                translation,
+                fixed_index: internal.fixed,
+            }
+        })
+        .collect();
+    StripPackingSolutionPy {
+        width: exported.strip_width,
+        density: exported.density,
+        placed_items,
     }
 }
 
@@ -404,35 +453,6 @@ struct StripPackingInstancePy {
     pub items: Vec<ItemPy>,
 }
 
-impl From<StripPackingInstancePy> for ExtSPInstance {
-    fn from(value: StripPackingInstancePy) -> Self {
-        let items = value
-            .items
-            .into_iter()
-            .enumerate()
-            .map(|(idx, v)| {
-                let polygon = ExtSPolygon(v.shape);
-                let shape = ExtShape::SimplePolygon(polygon);
-                let base = BaseItem {
-                    id: idx as u64,
-                    allowed_orientations: v.allowed_orientations,
-                    shape,
-                    min_quality: None,
-                };
-                ExtItem {
-                    base,
-                    demand: v.demand.get(),
-                }
-            })
-            .collect();
-        ExtSPInstance {
-            name: value.name,
-            strip_height: value.strip_height,
-            items,
-        }
-    }
-}
-
 #[pymethods]
 impl StripPackingInstancePy {
     #[new]
@@ -473,14 +493,17 @@ impl StripPackingInstancePy {
     /// Returns:
     ///     a StripPackingSolution
     ///
+    /// Raises:
+    ///     ValueError: If an Item's shape, fixed placements or selvedge is invalid for this strip.
+    ///
     #[pyo3(signature = (config, progress=None))]
-    fn solve(&self, config: StripPackingConfigPy, progress: Option<ProgressQueuePy>, py: Python) -> StripPackingSolutionPy {
+    fn solve(&self, config: StripPackingConfigPy, progress: Option<ProgressQueuePy>, py: Python) -> PyResult<StripPackingSolutionPy> {
         if self.items.is_empty() {
-            return StripPackingSolutionPy {
+            return Ok(StripPackingSolutionPy {
                 width: 0.0,
                 density: 0.0,
                 placed_items:Vec::new(),
-            }
+            })
         }
         let mut rs_config = DEFAULT_SPARROW_CONFIG;
         rs_config.rng_seed = Some(config.seed as usize);
@@ -497,27 +520,34 @@ impl StripPackingInstancePy {
         rs_config.cde_config.quadtree_depth = config.quadtree_depth;
         rs_config.min_item_separation = config.min_items_separation;
 
-        let ext_instance = self.clone().into();
+        // Items with fixed copies or a selvedge are split into internal items (see constraints.rs).
+        let (ext_instance, mapping) = self.to_ext_instance().map_err(PyValueError::new_err)?;
         let importer = Importer::new(
             rs_config.cde_config,
             rs_config.poly_simpl_tolerance,
             rs_config.min_item_separation,None
         );
         let instance = jagua_rs::probs::spp::io::import_instance(&importer, &ext_instance)
-            .expect("Expected a Strip Packing Problem Instance");
+            .map_err(|e| PyValueError::new_err(format!("Invalid instance: {e:#}")))?;
+        let constraints = self.constraints(&instance, &mapping).map_err(PyValueError::new_err)?;
+        let constraints = Arc::new(constraints);
+        let items = Arc::new(self.items.clone());
+        let mapping = Arc::new(mapping);
         let mut terminator = terminator::PythonTerminator::default();
 
         let mut listener = match progress {
             Some(pq) => SolListener::Progress(ProgressListener {
                 queue: pq.inner,
-                item_ids: self.items.iter().map(|i| i.id.clone()).collect(),
+                items: items.clone(),
+                mapping: mapping.clone(),
             }),
             None => SolListener::Dummy(DummySolListener {}),
         };
 
-        py.detach(move || {
-            let solution = optimize(
+        Ok(py.detach(move || {
+            let solution = optimize_constrained(
                 instance.clone(),
+                constraints,
                 rng,
                 &mut listener,
                 &mut terminator,
@@ -525,26 +555,8 @@ impl StripPackingInstancePy {
                 &rs_config.cmpr_cfg,
                 None,
             );
-
-            let solution = jagua_rs::probs::spp::io::export(&instance, &solution, *EPOCH);
-
-            let placed_items: Vec<PlacedItemPy> = solution
-                .layout
-                .placed_items
-                .into_iter()
-                .map(|jpi| PlacedItemPy {
-                    id: self.items[jpi.item_id as usize].id.clone(),
-                    rotation: jpi.transformation.rotation, // This is in degrees already now
-                    translation: jpi.transformation.translation,
-                })
-                .collect();
-
-            StripPackingSolutionPy {
-                width: solution.strip_width,
-                density: solution.density,
-                placed_items,
-            }
-        })
+            export_solution(&instance, &solution, &items, &mapping)
+        }))
     }
 }
 
@@ -559,5 +571,6 @@ fn spyrrow(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ReportTypePy>()?;
     m.add_class::<ProgressQueuePy>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    m.add("__features__", FEATURES.to_vec())?;
     Ok(())
 }

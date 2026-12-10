@@ -3,19 +3,30 @@ from typing import TypeAlias, Optional, Sequence, Literal
 from datetime import timedelta
 
 Point: TypeAlias = tuple[float, float]
+FixedPlacement: TypeAlias = tuple[float, Point]
+"""(rotation in degrees, (x, y) translation), the same convention as PlacedItem."""
+
+__version__: str
+__features__: list[str]
+"""Optional solver features of this build: "fixed_placements" and "selvedge"."""
 
 class Item:
     id: str
     demand: int
     shape: list[Point]
-    allowed_orientations: list[float]
+    allowed_orientations: Optional[list[float]]
+    fixed_placements: Optional[list[FixedPlacement]]
+    selvedge: Optional[tuple[int, str]]
 
     def __init__(
         self,
         id: str,
         shape: Sequence[Point],
         demand: int,
-        allowed_orientations: Sequence[float] | None,
+        allowed_orientations: Sequence[float] | None = None,
+        *,
+        fixed_placements: Sequence[FixedPlacement] | None = None,
+        selvedge: tuple[int, Literal["bottom", "top", "either"]] | None = None,
     ):
         """
         An Item represents any closed 2D shape by its outer boundary.
@@ -32,7 +43,19 @@ class Item:
               An empty Sequence is equivalent to [0.].
               A None value means that the item is free to rotate
               The algorithmn is only very weakly sensible to the length of the Sequence given.
+            fixed_placements (keyword-only): Copies of this Item that are pre-placed and never
+              moved, as (rotation in degrees, (x, y) translation), in the same convention as
+              PlacedItem. At most `demand` copies. Fixed copies are trusted: they may touch the
+              strip or each other, so the caller is responsible for them not overlapping. The strip
+              is always long enough to contain them.
+            selvedge (keyword-only): (edge, side) keeps edge `edge` of the shape (from point `edge`
+              to point `edge + 1`) on a strip edge for every copy that is not fixed. `side` is
+              "bottom" (y = 0), "top" (y = strip_height) or "either". The edge must lie on the
+              shape's convex hull and be made horizontal by an allowed orientation. With a
+              `min_items_separation`, the edge keeps that distance from the strip edge.
 
+        Raises:
+            ValueError: If the fixed placements or the selvedge are invalid.
         """
 
     def to_json_str(self) -> str:
@@ -47,11 +70,14 @@ class PlacedItem:
         rotation (float): The rotation angle in degrees, assuming that the original Item was defined with 0° as its rotation angle.
           Use the origin (0.0,0.0) as the rotation point.
         translation (tuple[float,float]): the translation vector in the X-Y axis. To apply after the rotation
+        fixed_index (int|None): For a fixed copy, its index in the Item's `fixed_placements`
+          (rotation and translation are then exactly the given ones); None for other copies.
     """
 
     id: str
     translation: Point
     rotation: float
+    fixed_index: Optional[int]
 
 class StripPackingSolution:
     """
@@ -194,4 +220,7 @@ class StripPackingInstance:
 
         Returns:
             a StripPackingSolution
+
+        Raises:
+            ValueError: If an Item's shape, fixed placements or selvedge is invalid for this strip.
         """

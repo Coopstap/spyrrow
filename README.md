@@ -16,6 +16,32 @@ For example, with `pip`, the default Python package:
 pip install spyrrow
 ```
 
+## Fashion Marker fork: fixed placements and selvedges
+
+This fork (`Coopstap/spyrrow`, branch `marker/constraints`, versions `0.9.0+marker.N`) builds
+on a fork of sparrow that adds two optional constraints to `Item`. Both are keyword-only, and
+items without them behave exactly as in spyrrow 0.9.0:
+
+```python
+item = spyrrow.Item(
+    "front", shape, demand=3, allowed_orientations=[0, 180],
+    fixed_placements=[(180.0, (150.0, 60.0))],  # (rotation, (x, y)): never moved
+    selvedge=(0, "bottom"),                     # edge 0 lies on y = 0 for the other copies
+)
+assert {"fixed_placements", "selvedge"} <= set(spyrrow.__features__)
+```
+
+- A fixed copy is reported with `PlacedItem.fixed_index` (its index in `fixed_placements`) and
+  exactly the given rotation and translation. Fixed copies are trusted: the caller keeps them
+  apart from each other. The strip is always long enough to contain them.
+- `selvedge=(edge, side)` keeps edge `edge` (point `edge` to point `edge + 1`) on the
+  `"bottom"`, `"top"` or `"either"` strip edge, `min_items_separation` away from it. The edge
+  must lie on the shape's convex hull and be made horizontal by an allowed orientation.
+- Invalid input raises `ValueError`.
+
+Wheels (abi3, CPython >= 3.11, Windows x64 and Linux x86_64) are attached to the fork's GitHub
+Releases (`v0.9.0-marker.N` tags); they are not published to PyPI.
+
 ## Examples
 ```python
 import spyrrow

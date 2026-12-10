@@ -13,3 +13,9 @@ Public API of `spyrrow`
 .. autoclass:: spyrrow::StripPackingSolution
 
 .. autoclass:: spyrrow::PlacedItem
+Module attributes
+-----------------
+
+``spyrrow.__version__``: the package version (``0.9.0+marker.N`` in the Fashion Marker fork).
+
+``spyrrow.__features__``: optional solver features of this build, ``["fixed_placements", "selvedge"]``.

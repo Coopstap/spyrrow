@@ -2,8 +2,7 @@
 name: Sync Sparrow
 
 on:
-  schedule:
-    - cron: "0 6 * * *"  # daily 06:00 UTC
+  # Disabled in the Coopstap fork: it depends on its own sparrow fork, pinned by hand.
   workflow_dispatch:
 
 permissions:
