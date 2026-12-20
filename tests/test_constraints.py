@@ -133,6 +133,29 @@ def test_invalid_for_the_strip_raises_on_solve(item):
         instance.solve(config(1))
 
 
+def bowed(depth):
+    """A straight bottom side split into edges 0..2, with point 1 `depth` below edge 2."""
+    return [(0.0, 0.0), (10.0, -depth), (20.0, 0.0), (30.0, 0.0), (30.0, 15.0), (0.0, 15.0)]
+
+
+def test_selvedge_edge_may_lie_up_to_0_1_inside_the_hull():
+    shape = bowed(0.05)
+    item = spyrrow.Item("b", shape, 4, [0, 180], selvedge=(2, "either"))
+    sol = spyrrow.StripPackingInstance("bowed", HEIGHT, [item]).solve(config(2))
+    assert len(sol.placed_items) == 4
+    for placed in sol.placed_items:
+        ys = [y for _, y in placed_points(shape, placed)[2:4]]
+        on_bottom = all(-0.01 <= y <= 0.11 for y in ys)
+        on_top = all(-0.01 <= HEIGHT - y <= 0.11 for y in ys)
+        assert on_bottom or on_top, placed
+
+
+def test_selvedge_edge_further_inside_the_hull_is_rejected():
+    item = spyrrow.Item("b", bowed(0.3), 2, [0, 180], selvedge=(2, "either"))
+    with pytest.raises(ValueError, match="convex hull"):
+        spyrrow.StripPackingInstance("bowed", HEIGHT, [item]).solve(config(1))
+
+
 def test_concave_edge_is_rejected():
     # Edge 2 ((20,8)->(8,8)) is inside the L-shape's convex hull: never on a strip edge.
     l_shape = [(0, 0), (20, 0), (20, 8), (8, 8), (8, 20), (0, 20)]

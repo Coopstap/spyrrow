@@ -14,6 +14,10 @@ use sparrow::constraints::{Constraints, PlacementConstraint, Side};
 /// Angles (degrees) closer than this are the same orientation.
 const ANGLE_TOLERANCE: f64 = 1e-3;
 
+/// How far (shape units) the shape may bulge past a selvedge edge's line: Fashion Marker trusts
+/// its outlines only to this curve-flattening tolerance.
+const SELVEDGE_STRAIGHTNESS: f64 = 0.1;
+
 /// Where an internal (sparrow) item comes from.
 #[derive(Clone, Copy, Debug)]
 pub struct InternalItem {
@@ -122,8 +126,8 @@ pub fn validate_item(item: &ItemPy) -> Result<(), String> {
 /// The (rotation in degrees, side) pairs that put the selvedge edge on a strip edge.
 ///
 /// For the edge direction φ, a rotation of −φ or 180° − φ makes the edge horizontal. It is on
-/// the bottom (top) line only if the rest of the shape lies above (below) it, which also
-/// requires the edge to be on the convex hull.
+/// the bottom (top) line only if the rest of the shape lies above (below) it, to within
+/// [`SELVEDGE_STRAIGHTNESS`], which also requires the edge to be on the convex hull.
 pub fn edge_lines(item: &ItemPy) -> Result<Vec<(f32, Side)>, String> {
     let Some((edge, side)) = &item.selvedge else {
         return Ok(vec![]);
@@ -159,16 +163,16 @@ pub fn edge_lines(item: &ItemPy) -> Result<Vec<(f32, Side)>, String> {
     Ok(lines)
 }
 
-/// Whether the (horizontal) edge is the lowest or highest line of the shape at this rotation.
+/// Whether the (horizontal) edge is the lowest or highest line of the shape at this rotation,
+/// to within [`SELVEDGE_STRAIGHTNESS`].
 fn extreme_side(ring: &[(f32, f32)], edge: usize, rotation: f64) -> Option<Side> {
     let points = placed(ring, rotation, (0.0, 0.0));
     let ys = points.iter().map(|p| p.1);
     let (min, max) = ys.fold((f64::MAX, f64::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
     let edge_y = (points[edge].1 + points[(edge + 1) % points.len()].1) / 2.0;
-    let eps = 1e-6 * f64::max(1.0, max - min);
-    if edge_y <= min + eps {
+    if edge_y <= min + SELVEDGE_STRAIGHTNESS {
         Some(Side::Bottom)
-    } else if edge_y >= max - eps {
+    } else if edge_y >= max - SELVEDGE_STRAIGHTNESS {
         Some(Side::Top)
     } else {
         None

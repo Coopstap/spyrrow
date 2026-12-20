@@ -48,8 +48,10 @@ const FEATURES: [&str; 2] = ["fixed_placements", "selvedge"];
 ///     selvedge (tuple[int, str]|None, keyword-only): (edge, side) keeps edge `edge` of the shape
 ///       (from point `edge` to point `edge + 1`) on a strip edge for every copy that is not
 ///       fixed. `side` is "bottom" (y = 0), "top" (y = strip_height) or "either". The edge must
-///       lie on the shape's convex hull and be made horizontal by an allowed orientation. With a
-///       `min_items_separation`, the edge keeps that distance from the strip edge.
+///       lie on the shape's convex hull, or up to 0.1 units inside it, and be made horizontal by
+///       an allowed orientation. The shape's lowest (highest) point touches the strip edge, so
+///       an edge inside the hull sits that far off it. With a `min_items_separation`, the edge
+///       keeps that distance from the strip edge too.
 ///
 /// Raises:
 ///     ValueError: If the fixed placements or the selvedge are invalid.

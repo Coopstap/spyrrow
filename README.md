@@ -36,7 +36,8 @@ assert {"fixed_placements", "selvedge"} <= set(spyrrow.__features__)
   apart from each other. The strip is always long enough to contain them.
 - `selvedge=(edge, side)` keeps edge `edge` (point `edge` to point `edge + 1`) on the
   `"bottom"`, `"top"` or `"either"` strip edge, `min_items_separation` away from it. The edge
-  must lie on the shape's convex hull and be made horizontal by an allowed orientation.
+  must lie on the shape's convex hull, or up to 0.1 units inside it, and be made horizontal by
+  an allowed orientation.
 - Invalid input raises `ValueError`.
 
 Wheels (abi3, CPython >= 3.11, Windows x64 and Linux x86_64) are attached to the fork's GitHub
