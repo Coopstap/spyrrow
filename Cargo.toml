@@ -1,7 +1,7 @@
 [package]
 name = "spyrrow"
-# Upstream 0.10.0. It stays 0.9.0+marker.N because Fashion Marker pins spyrrow==0.9.0.
-version = "0.9.0+marker.2"
+# The upstream version this fork contains, then +marker.N (N restarts at 1 for a new upstream version).
+version = "0.10.0+marker.1"
 edition = "2024"
 license = "MIT"
 

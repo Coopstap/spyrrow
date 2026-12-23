@@ -18,10 +18,9 @@ pip install spyrrow
 
 ## Fashion Marker fork: fixed placements and selvedges
 
-This fork (`Coopstap/spyrrow`, branch `marker/constraints`, versions `0.9.0+marker.N`) builds
+This fork (`Coopstap/spyrrow`, branch `marker/constraints`, versions `0.10.0+marker.N`) builds
 on spyrrow 0.10.0 and a fork of sparrow that adds two optional constraints to `Item`. Both are keyword-only, and
-items without them behave exactly as in upstream spyrrow. The version stays `0.9.0+marker.N`
-because Fashion Marker pins `spyrrow==0.9.0`:
+items without them behave exactly as in upstream spyrrow:
 
 ```python
 item = spyrrow.Item(
@@ -45,7 +44,7 @@ assert {"fixed_placements", "selvedge"} <= set(spyrrow.__features__)
 - Invalid input raises `ValueError`.
 
 Wheels (abi3, CPython >= 3.11, Windows x64 and Linux x86_64) are attached to the fork's GitHub
-Releases (`v0.9.0-marker.N` tags); they are not published to PyPI.
+Releases (`v0.10.0-marker.N` tags); they are not published to PyPI.
 
 ## Examples
 ```python
