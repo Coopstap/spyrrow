@@ -35,7 +35,7 @@ def test_positional_calls_still_work():
     item = spyrrow.Item("r", RECTANGLE, 2, [0, 90])
     assert item.fixed_placements is None and item.selvedge is None
     assert "fixed_placements" not in item.to_json_str()
-    assert spyrrow.Item("r", RECTANGLE, 2).allowed_orientations is None
+    assert spyrrow.Item("r", RECTANGLE, 2, None).allowed_orientations is None
 
 
 def test_fixed_placements_are_exact_and_numbered():
@@ -164,3 +164,39 @@ def test_concave_edge_is_rejected():
     )
     with pytest.raises(ValueError):
         instance.solve(config(1))
+
+
+def test_selvedge_uses_the_angles_of_a_rotation_step():
+    tri = spyrrow.Item("tri", TRIANGLE, 4, None, rotation_step=180.0, selvedge=(0, "either"))
+    sol = spyrrow.StripPackingInstance("stepped", HEIGHT, [tri]).solve(config(2))
+    assert len(sol.placed_items) == 4
+    for placed in sol.placed_items:
+        (_, y0), (_, y1), _ = placed_points(TRIANGLE, placed)
+        assert max(abs(y0), abs(y1)) < 0.01 or max(abs(y0 - HEIGHT), abs(y1 - HEIGHT)) < 0.01
+
+    with pytest.raises(ValueError, match="not an allowed orientation"):
+        spyrrow.Item("tri", TRIANGLE, 1, None, rotation_step=180.0, fixed_placements=[(90.0, (0.0, 0.0))])
+
+
+def test_constrained_copies_are_never_mirrored():
+    # A right triangle: a mirrored copy would also fit the bottom edge.
+    shape = [(0.0, 0.0), (30.0, 0.0), (0.0, 20.0)]
+    item = spyrrow.Item(
+        "t", shape, 5, [0, 180], 90.0, fixed_placements=[(0.0, (40.0, 20.0))], selvedge=(0, "either")
+    )
+    sol = spyrrow.StripPackingInstance("mirror", HEIGHT, [item]).solve(config(2))
+    assert len(sol.placed_items) == 5
+    assert not any(placed.reflected for placed in sol.placed_items)
+
+
+@pytest.mark.parametrize("constraint", [dict(fixed_placements=[(0.0, (0.0, 0.0))]), dict(selvedge=(0, "bottom"))])
+def test_warm_start_and_sparrow_export_reject_constraints(constraint):
+    free = spyrrow.StripPackingInstance("free", HEIGHT, [spyrrow.Item("tri", TRIANGLE, 2, [0, 180])])
+    start = free.solve(config(1))
+    instance = spyrrow.StripPackingInstance(
+        "constrained", HEIGHT, [spyrrow.Item("tri", TRIANGLE, 2, [0, 180], **constraint)]
+    )
+    with pytest.raises(ValueError, match="initial_solution"):
+        instance.solve(config(1), initial_solution=start)
+    with pytest.raises(ValueError, match="sparrow JSON"):
+        instance.to_sparrow_json_str()

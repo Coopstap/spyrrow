@@ -19,8 +19,9 @@ pip install spyrrow
 ## Fashion Marker fork: fixed placements and selvedges
 
 This fork (`Coopstap/spyrrow`, branch `marker/constraints`, versions `0.9.0+marker.N`) builds
-on a fork of sparrow that adds two optional constraints to `Item`. Both are keyword-only, and
-items without them behave exactly as in spyrrow 0.9.0:
+on spyrrow 0.10.0 and a fork of sparrow that adds two optional constraints to `Item`. Both are keyword-only, and
+items without them behave exactly as in upstream spyrrow. The version stays `0.9.0+marker.N`
+because Fashion Marker pins `spyrrow==0.9.0`:
 
 ```python
 item = spyrrow.Item(
@@ -38,6 +39,9 @@ assert {"fixed_placements", "selvedge"} <= set(spyrrow.__features__)
   `"bottom"`, `"top"` or `"either"` strip edge, `min_items_separation` away from it. The edge
   must lie on the shape's convex hull, or up to 0.1 units inside it, and be made horizontal by
   an allowed orientation.
+- Copies with a selvedge and fixed copies are never mirrored, even with a `reflection_axis`.
+- `initial_solution` and `to_sparrow_json_str` raise `ValueError` for an instance with either
+  constraint: sparrow can not represent them there.
 - Invalid input raises `ValueError`.
 
 Wheels (abi3, CPython >= 3.11, Windows x64 and Linux x86_64) are attached to the fork's GitHub
@@ -114,3 +118,37 @@ Second, a easier integration with the package `shapely` is envsionned.
 Please use GitHub issues to request features. 
 They will be considered relative to what is already implemented in the parent library `sparrow`. 
 If necessary, they can be forwarded to it. 
+
+### Tests
+
+The tests come in two tiers:
+
+- hardware independent tests check that every solution is a valid layout (all items placed, allowed rotations, inside the strip, no overlap). They pass whatever the speed of the machine.
+- quality tests, marked `@pytest.mark.quality`, assert how narrow the strip gets. They stop on a budget of evaluations (`max_evaluations`) with a fixed seed and number of workers, so they reach the same width on any machine; slow machines (emulated CI runners) only take longer, which is why they are skipped there.
+
+```bash
+maturin develop --release
+pytest -n auto                    # everything
+pytest -n auto -m "not quality"   # hardware independent tests only, as on the emulated CI runners
+```
+
+New solve tests should call `assert_valid_solution` from `tests/validity.py`, and keep strip width targets in `quality` tests.
+
+### Type stubs and documentation
+
+`spyrrow.pyi` is generated from the Rust sources (signatures, types and `///` docstrings) by PyO3's introspection and maturin, do not edit it by hand:
+
+```bash
+uv run python scripts/generate_stubs.py           # regenerate after changing the Python API
+uv run python scripts/generate_stubs.py --check   # fails if spyrrow.pyi is out of date
+```
+
+CI regenerates the stubs on every run and uploads them as the `type-stubs` artifact, along with the built documentation (`docs-html`).
+On a pull request from this repository, an out of date `spyrrow.pyi` is committed to the pull request by CI; on forks and `main`, the job fails instead.
+
+The documentation on [Read the Docs](https://spyrrow.readthedocs.io/) is built from the sources of each version (not from the latest PyPI release), with the same docstrings. To build it locally:
+
+```bash
+uv run maturin develop
+uv run python -m sphinx -W -b html docs docs/_build/html
+```

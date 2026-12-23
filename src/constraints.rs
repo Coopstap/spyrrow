@@ -4,11 +4,14 @@
 //! fixed copy, plus one internal item for the remaining (free or selvedge) copies.
 //! [`InternalItem`] maps every internal item back to the user's Item.
 
-use crate::{ItemPy, StripPackingInstancePy};
-use jagua_rs::entities::Instance;
-use jagua_rs::io::ext_repr::{ExtItem as BaseItem, ExtSPolygon, ExtShape};
+use crate::{ItemPy, StripPackingInstancePy, to_ext_orientation};
+use jagua_rs::io::ext_repr::{
+    ExtItem as BaseItem, ExtOrientation, ExtRotation, ExtSPolygon, ExtShape,
+};
 use jagua_rs::probs::spp::entities::SPInstance;
 use jagua_rs::probs::spp::io::ext_repr::{ExtItem, ExtSPInstance};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
 use sparrow::constraints::{Constraints, PlacementConstraint, Side};
 
 /// Angles (degrees) closer than this are the same orientation.
@@ -59,6 +62,14 @@ fn angle_gap(a: f64, b: f64) -> f64 {
 
 /// The allowed orientations (degrees); None means free rotation. An empty list means [0].
 fn allowed(item: &ItemPy) -> Option<Vec<f32>> {
+    if let Some(step) = item.rotation_step {
+        let count = (360.0 / step as f64).round() as u32; // `to_ext_rotation` checks that it divides 360
+        return Some(
+            (0..count)
+                .map(|i| (i as f64 * 360.0 / count as f64) as f32)
+                .collect(),
+        );
+    }
     item.allowed_orientations
         .as_ref()
         .map(|v| if v.is_empty() { vec![0.0] } else { v.clone() })
@@ -179,16 +190,19 @@ fn extreme_side(ring: &[(f32, f32)], edge: usize, rotation: f64) -> Option<Side>
     }
 }
 
-fn ext_item(
-    id: usize,
-    item: &ItemPy,
-    demand: u64,
-    allowed_orientations: Option<Vec<f32>>,
-) -> ExtItem {
+/// Exactly these angles (degrees), never mirrored.
+fn only(angles: Vec<f32>) -> ExtOrientation {
+    ExtOrientation {
+        rotation: ExtRotation::Discrete { angles },
+        reflection_axes: vec![],
+    }
+}
+
+fn ext_item(id: usize, item: &ItemPy, demand: u64, orientation: ExtOrientation) -> ExtItem {
     ExtItem {
         base: BaseItem {
             id: id as u64,
-            allowed_orientations,
+            orientation,
             shape: ExtShape::SimplePolygon(ExtSPolygon(item.shape.clone())),
             min_quality: None,
         },
@@ -197,15 +211,40 @@ fn ext_item(
 }
 
 impl StripPackingInstancePy {
+    /// Whether any Item has fixed copies or a selvedge.
+    pub(crate) fn is_constrained(&self) -> bool {
+        self.items.iter().any(|item| {
+            item.selvedge.is_some()
+                || item
+                    .fixed_placements
+                    .as_ref()
+                    .is_some_and(|f| !f.is_empty())
+        })
+    }
+
     /// The sparrow instance: one internal item per fixed copy, one for the remaining copies.
-    pub(crate) fn to_ext_instance(&self) -> Result<(ExtSPInstance, Vec<InternalItem>), String> {
+    /// Without constraints, the internal items are the user's Items in order.
+    pub(crate) fn to_ext_instance(
+        &self,
+        py: Python,
+        min_item_separation: Option<f32>,
+    ) -> PyResult<(ExtSPInstance, Vec<InternalItem>)> {
         let mut items = vec![];
         let mut mapping = vec![];
         for (user, item) in self.items.iter().enumerate() {
-            validate_item(item)?; // attributes are settable, so check again
+            // attributes are settable, so check again
+            let orientation = to_ext_orientation(
+                &item.allowed_orientations,
+                item.rotation_step,
+                item.reflection_axis,
+            )
+            .map_err(|e| {
+                PyValueError::new_err(format!("Invalid Item '{}': {}", item.id, e.value(py)))
+            })?;
+            validate_item(item).map_err(PyValueError::new_err)?;
             let fixed = item.fixed_placements.as_deref().unwrap_or_default();
             for (index, &(rotation, _)) in fixed.iter().enumerate() {
-                items.push(ext_item(items.len(), item, 1, Some(vec![rotation])));
+                items.push(ext_item(items.len(), item, 1, only(vec![rotation])));
                 mapping.push(InternalItem {
                     user,
                     fixed: Some(index),
@@ -213,16 +252,20 @@ impl StripPackingInstancePy {
             }
             let remaining = item.demand.get() - fixed.len() as u64;
             if remaining > 0 {
-                let orientations = match item.selvedge {
-                    Some(_) => Some(edge_lines(item)?.into_iter().map(|(r, _)| r).collect()),
-                    None => item.allowed_orientations.clone(),
+                let orientation = match item.selvedge {
+                    Some(_) => {
+                        let lines = edge_lines(item).map_err(PyValueError::new_err)?;
+                        only(lines.into_iter().map(|(r, _)| r).collect())
+                    }
+                    None => orientation,
                 };
-                items.push(ext_item(items.len(), item, remaining, orientations));
+                items.push(ext_item(items.len(), item, remaining, orientation));
                 mapping.push(InternalItem { user, fixed: None });
             }
         }
         let instance = ExtSPInstance {
             name: self.name.clone(),
+            min_item_separation: min_item_separation.unwrap_or(0.0),
             strip_height: self.strip_height,
             items,
         };
